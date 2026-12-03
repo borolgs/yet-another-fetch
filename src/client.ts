@@ -15,6 +15,8 @@ export type Init = RequestInit & {
   requestId?: string;
   /** Per-attempt timeout in milliseconds. */
   timeout?: number;
+  /** Attempts in total, not retries: `0` or `1` is a single attempt. Replaces the client-level value for this call. */
+  retries?: number;
 };
 
 export type HttpError = HttpClientError;
@@ -78,6 +80,7 @@ export type HttpClientDefaultConfig = Omit<RequestInit, 'body' | 'method'> & {
   /** Receives hook failures. Errors are ignored when this is unset. */
   onHookError?: (err: unknown, info: { hook: HookName; plugin?: string }) => void;
 
+  /** Attempts in total, not retries: `3` is up to three fetches. Unset, `0` or `1` is a single attempt. */
   retries?: number;
   retryDelay?: RetryDelay;
   /** Defaults to `retryOnTransient`; a 4xx other than 408/429 is not retried. */
@@ -134,20 +137,29 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
 
   const retryDelay = retryDelayOption ?? (() => 1000);
   const retryOn = retryOnOption ?? retryOnTransient;
-  /** A non-integer, negative or NaN `retries` behaves as unset: one attempt, no retry loop. */
-  const retryLimit =
-    retries != null && Number.isInteger(retries) && retries >= 0 ? retries : undefined;
 
   type PreparedRequest = {
     ctx: MutableRequestContext;
     /** Per-call signal wins over the client-level one; they are not merged. */
     signal: AbortSignal | undefined;
     timeout: number | undefined;
+    retryLimit: number | undefined;
   };
 
   /** Builds request state before retries; failures return configuration errors without hooks. */
   function prepare(url: string, init?: Init): Result<PreparedRequest, HttpError> {
-    const { headers, body, data, query, requestId, method, signal, timeout, ...rest } = init ?? {};
+    const {
+      headers,
+      body,
+      data,
+      query,
+      requestId,
+      method,
+      signal,
+      timeout,
+      retries: callRetries,
+      ...rest
+    } = init ?? {};
 
     const targetSignal = asAbortSignal(signal === null ? undefined : (signal ?? configSignal));
     const targetMethod = method ?? 'GET';
@@ -209,7 +221,12 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
       },
     };
 
-    return ok({ ctx, signal: targetSignal, timeout: targetTimeout });
+    return ok({
+      ctx,
+      signal: targetSignal,
+      timeout: targetTimeout,
+      retryLimit: toRetryLimit(callRetries ?? retries),
+    });
   }
 
   function nextRequestId(): string {
@@ -229,7 +246,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
       return err(prepared.error);
     }
 
-    const { ctx, signal, timeout } = prepared.value;
+    const { ctx, signal, timeout, retryLimit } = prepared.value;
 
     let result: Result<HttpResponse<T>, HttpError>;
 
@@ -501,6 +518,11 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 function isValidTimeout(ms: number): boolean {
   return typeof ms === 'number' && Number.isInteger(ms) && ms >= 0 && ms <= MAX_TIMEOUT_MS;
+}
+
+/** A non-integer, negative or NaN `retries` behaves as unset: one attempt, no retry loop. */
+function toRetryLimit(retries: number | undefined): number | undefined {
+  return retries != null && Number.isInteger(retries) && retries >= 0 ? retries : undefined;
 }
 
 function attemptSignals(

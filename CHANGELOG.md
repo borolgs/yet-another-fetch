@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+**Added**
+
+- Per-call `retries`, replacing the client-level value for that call: `retries: 0` turns retries
+  off for one request without a second client.
+
 ## 0.2.0
 
 > [!NOTE]

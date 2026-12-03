@@ -65,6 +65,67 @@ describe('the default retryOn', () => {
   });
 });
 
+describe('per-call retries', () => {
+  function clientCountingAttempts(retries?: number) {
+    const onAttempt = vi.fn();
+    const client = createHttpClient({
+      baseUrl,
+      retries,
+      retryDelay: () => 0,
+      plugins: [{ onAttempt }],
+    });
+    return { client, onAttempt };
+  }
+
+  test('retries: 0 disables the client-level retries', async () => {
+    const { client, onAttempt } = clientCountingAttempts(3);
+    agent.intercept({ method: 'GET', path: '/data' }).reply(503, 'nope').persist();
+
+    const error = (await client.get('/data', { retries: 0 }))._unsafeUnwrapErr();
+
+    expect(error.statusCode).toBe(503);
+    expect(onAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  test('enables retries on a client without them', async () => {
+    const { client, onAttempt } = clientCountingAttempts();
+    agent.intercept({ method: 'GET', path: '/data' }).reply(503, 'nope').persist();
+
+    await client.get('/data', { retries: 2 });
+
+    expect(onAttempt).toHaveBeenCalledTimes(2);
+  });
+
+  test('leaves the client-level value alone for the next call', async () => {
+    const { client, onAttempt } = clientCountingAttempts(3);
+    agent.intercept({ method: 'GET', path: '/data' }).reply(503, 'nope').persist();
+
+    await client.get('/data', { retries: 0 });
+    await client.get('/data');
+
+    expect(onAttempt).toHaveBeenCalledTimes(4);
+  });
+
+  test.each([Number.NaN, -1, 2.5])('retries: %p degrades to a single attempt', async (retries) => {
+    const { client, onAttempt } = clientCountingAttempts(3);
+    agent.intercept({ method: 'GET', path: '/data' }).reply(503, 'nope').persist();
+
+    await client.get('/data', { retries });
+
+    expect(onAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not leak into ctx.init', async () => {
+    const onAttempt = vi.fn((ctx: RequestContext) => ctx.init);
+    const client = createHttpClient({ baseUrl, plugins: [{ onAttempt }] });
+    agent.intercept({ method: 'GET', path: '/data' }).reply(200, {});
+
+    await client.get('/data', { retries: 2 });
+
+    expect(onAttempt.mock.results[0].value).not.toHaveProperty('retries');
+  });
+});
+
 describe('retry helpers', () => {
   test('delayWith waits base before the first retry', async () => {
     const backoff = delayWith({ base: 200 });

@@ -19,7 +19,7 @@ import { createHttpClient, delayWith, retryWhen } from 'yet-another-fetch';
 
 const client = createHttpClient({
   baseUrl: 'https://example.com',
-  retries: 3, // attempts in total; unset = no retries
+  retries: 3, // attempts in total; unset = no retries; per call too, `retries: 0` turns them off
   timeout: 5000, // per attempt, also overridable per call
   // 200/400/800…, capped at 30s, equal jitter; a Retry-After header wins, is never jittered,
   // and has its own ceiling: 60s, or retryAfter: { max }

@@ -75,7 +75,8 @@ Shape: `prepare → loop { onAttempt, fetch } → settle → onSettled`.
   `headers` blow up on the private `#state`.
 - Retry: `retryOn(ctx, result)` / `retryDelay(ctx, result)` read `ctx.attempt` (0-based, the attempt
   that just failed); `retries` unset = none, and a non-integer/negative/`NaN` `retries` degrades to
-  unset rather than adding an error path. `'abort'` breaks the loop before `retryOn` is consulted,
+  unset rather than adding an error path. A per-call `retries` replaces the client's in `prepare`
+  before that check, so an invalid one means a single attempt, not the client's value. `'abort'` breaks the loop before `retryOn` is consulted,
   so only `status | network | timeout` reach it. Defaults are `retryOnTransient` and a flat
   `() => 1000` — deliberately not `delayWith()`, which would turn a flat 1 s into 1/2/4 s.
   `retryOn` is also **not** consulted on the final attempt or when `retries` is unset: the answer is
