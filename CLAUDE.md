@@ -97,6 +97,11 @@ Shape: `prepare → loop { onAttempt, fetch } → settle → onSettled`.
   labelled by what actually aborted it. `isValidTimeout` range-checks in `prepare` because
   `AbortSignal.timeout` throws a `RangeError` above `2**32-1` — and the bound is the tighter
   `2**31-1`, past which Node's timer overflows and aborts after 1 ms.
+- `meta` is opaque: the client never reads it, keeps it out of `ctx.init`, and passes the caller's
+  object itself (`{}` if none) to every hook. Its type is `RequestMeta` (augmentable, empty here)
+  unless `createHttpClient<{ meta: M }>` replaces it; the config is `NoInfer`, so `M` comes only from
+  that explicit argument. Helpers that read no meta (`retryOnTransient`, `delayWith`) are typed
+  `<object>` so they fit any client — keep new ones that way.
 - Plugins run in array order. `onSettled` fires exactly once per call that reached fetch, after
   `ctx.duration` is set (measured to response headers, not body read).
 - Every hook goes through `runHook`: it never throws, and `undefined` back means "unusable, use the
@@ -143,7 +148,7 @@ a required field on the factory input so no new error path can forget it.
 ## Tests
 
 Split by concern in `src/tests/`: `request`, `response`, `errors`, `retry` (loop + the default
-`retryOn`), `retry-helpers` (the builders, pure — no `MockAgent`), `context`, `plugins`, `hook-errors`,
+`retryOn`), `retry-helpers` (the builders, pure — no `MockAgent`), `context`, `meta` (runtime + type checks), `plugins`, `hook-errors`,
 `timeout`, `drain` (a real loopback server — `MockAgent` cannot stream a body). The mock's `.delay(ms)` simulates a slow upstream.
 
 `tests/helpers.ts` exports `baseUrl` and `setupMockAgent()` — call it once per file at module scope. It

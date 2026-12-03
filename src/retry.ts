@@ -1,31 +1,33 @@
 import type { Result } from 'neverthrow';
 
-import type { HttpError, HttpResponse, RequestContext } from './client';
+import type { HttpError, HttpResponse, RequestContext, RequestMeta } from './client';
 import type { HttpErrorReason } from './errors';
 
-export type RetryOn = <T>(
-  ctx: RequestContext,
+export type RetryOn<M extends object = RequestMeta> = <T>(
+  ctx: RequestContext<M>,
   result: Result<HttpResponse<T>, HttpError>,
 ) => boolean;
 
-export type RetryDelay = <T>(
-  ctx: RequestContext,
+export type RetryDelay<M extends object = RequestMeta> = <T>(
+  ctx: RequestContext<M>,
   result: Result<HttpResponse<T>, HttpError>,
 ) => number;
 
 export type StatusMatcher = number | readonly [number, number];
 
-export type RetryOnOptions = {
+export type RetryOnOptions<M extends object = RequestMeta> = {
   reasons?: readonly HttpErrorReason[];
   statuses?: readonly StatusMatcher[];
-  predicate?: (error: HttpError, ctx: RequestContext) => boolean;
+  predicate?: (error: HttpError, ctx: RequestContext<M>) => boolean;
 };
 
 /** Retries when any configured reason, status, or predicate matches. */
-export function retryWhen(options: RetryOnOptions = {}): RetryOn {
+export function retryWhen<M extends object = RequestMeta>(
+  options: RetryOnOptions<M> = {},
+): RetryOn<M> {
   const { reasons, statuses, predicate } = options;
 
-  return <T>(ctx: RequestContext, result: Result<HttpResponse<T>, HttpError>) =>
+  return <T>(ctx: RequestContext<M>, result: Result<HttpResponse<T>, HttpError>) =>
     result.match(
       () => false,
       (error) =>
@@ -35,7 +37,8 @@ export function retryWhen(options: RetryOnOptions = {}): RetryOn {
     );
 }
 
-export const retryOnTransient: RetryOn = retryWhen({
+// `object`, not `RequestMeta`: it reads no meta, so it fits a client of any meta type.
+export const retryOnTransient: RetryOn<object> = retryWhen({
   reasons: ['network', 'timeout'],
   statuses: [408, 429, [500, 599]],
 });
@@ -55,10 +58,10 @@ export type RetryDelayOptions = {
 };
 
 /** Exponential backoff with optional jitter and `Retry-After` support. */
-export function delayWith(options: RetryDelayOptions = {}): RetryDelay {
+export function delayWith(options: RetryDelayOptions = {}): RetryDelay<object> {
   const { base = 1000, factor = 2, max, jitter = 'none', retryAfter = false } = options;
 
-  return <T>(ctx: RequestContext, result: Result<HttpResponse<T>, HttpError>) => {
+  return <T>(ctx: RequestContext<object>, result: Result<HttpResponse<T>, HttpError>) => {
     if (retryAfter) {
       const delay = readRetryAfter(result);
       if (delay != null) {

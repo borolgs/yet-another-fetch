@@ -20,6 +20,7 @@ function context(overrides: Partial<RequestContext> = {}): RequestContext {
     startedAt: 0,
     duration: 0,
     init: { headers: {} },
+    meta: {},
     ...overrides,
   };
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2
+
+**Added**
+
+- Per-call `meta`, handed to plugins, `retryOn` and `retryDelay` as `ctx.meta` and never sent. Typed
+  by augmenting `RequestMeta`, or per client with `createHttpClient<{ meta: Meta }>()`;
+  `RequestContext`, `Init`, `HttpClientPlugin`, `HttpClientDefaultConfig`, `RetryOn`, `RetryDelay`
+  and `HttpClient` take the meta type as an optional parameter. `retryOnTransient` and `delayWith`
+  read no meta and are typed for any client.
+
 ## 0.2.1
 
 **Added**

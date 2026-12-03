@@ -8,7 +8,21 @@ import { clampDelay, type RetryDelay, type RetryOn, retryOnTransient } from './r
 export type Input = Parameters<typeof fetch>[0];
 export type QueryValue = string | number | boolean | null | undefined;
 
-export type Init = RequestInit & {
+/**
+ * The `meta` type of every client. Augment it once:
+ * `declare module 'yet-another-fetch' { interface RequestMeta { upstream?: string } }`.
+ */
+// biome-ignore lint/suspicious/noEmptyInterface: an augmentation target
+export interface RequestMeta {}
+
+/** Type parameters of one client: `createHttpClient<{ meta: M }>()` replaces `RequestMeta` for it. */
+export type HttpClientTypes = { meta?: object };
+
+type MetaOf<O extends HttpClientTypes> = O extends { meta: infer M extends object }
+  ? M
+  : RequestMeta;
+
+export type Init<M extends object = RequestMeta> = RequestInit & {
   data?: any;
   query?: Record<string, QueryValue | ReadonlyArray<string | number | boolean>>;
   /** Correlation ID for this call; overrides the client-level generator. */
@@ -17,6 +31,8 @@ export type Init = RequestInit & {
   timeout?: number;
   /** Attempts in total, not retries: `0` or `1` is a single attempt. Replaces the client-level value for this call. */
   retries?: number;
+  /** Never sent; reaches plugins, `retryOn` and `retryDelay` as `ctx.meta`. */
+  meta?: M;
 };
 
 export type HttpError = HttpClientError;
@@ -34,7 +50,7 @@ export type HttpResponse<T> = Omit<Response, BodyMethod> & {
 };
 
 /** Shared across all attempts of a logical request. */
-export type RequestContext = {
+export type RequestContext<M extends object = RequestMeta> = {
   readonly id: string;
   /** Observability only; mutations do not affect the request URL. */
   readonly url: URL;
@@ -46,30 +62,38 @@ export type RequestContext = {
   readonly duration: number;
   /** Shared across attempts, so `onAttempt` mutations persist. */
   init: Omit<RequestInit, 'method' | 'signal' | 'headers'> & { headers: Record<string, string> };
+  /** The call's `meta`, `{}` when it passed none — hence `Partial`. */
+  readonly meta: Partial<M>;
 };
 
 /** Internal context with mutable counters and the request URL snapshot. */
-type MutableRequestContext = Omit<RequestContext, 'attempt' | 'duration'> & {
+type MutableRequestContext<M extends object = RequestMeta> = Omit<
+  RequestContext<M>,
+  'attempt' | 'duration'
+> & {
   attempt: number;
   duration: number;
   readonly href: string;
 };
 
 /** Hooks are synchronous; returned promises are reported to `onHookError`. */
-export type HttpClientPlugin = {
+export type HttpClientPlugin<M extends object = RequestMeta> = {
   name?: string;
   /** Runs before each attempt and may mutate the request. */
-  onAttempt?: (ctx: RequestContext) => void;
+  onAttempt?: (ctx: RequestContext<M>) => void;
   /** Runs once per call that reaches fetch. Clone the response before reading its body. */
-  onSettled?: (ctx: RequestContext, result: Result<HttpResponse<unknown>, HttpError>) => void;
+  onSettled?: (ctx: RequestContext<M>, result: Result<HttpResponse<unknown>, HttpError>) => void;
 };
 
 export type HookName = 'onAttempt' | 'onSettled' | 'retryOn' | 'retryDelay' | 'requestId';
 
-export type HttpClientDefaultConfig = Omit<RequestInit, 'body' | 'method'> & {
+export type HttpClientDefaultConfig<M extends object = RequestMeta> = Omit<
+  RequestInit,
+  'body' | 'method'
+> & {
   baseUrl?: string;
 
-  plugins?: HttpClientPlugin[];
+  plugins?: HttpClientPlugin<M>[];
 
   /** Correlation ID generator. Defaults to `crypto.randomUUID()`. */
   requestId?: () => string;
@@ -82,9 +106,9 @@ export type HttpClientDefaultConfig = Omit<RequestInit, 'body' | 'method'> & {
 
   /** Attempts in total, not retries: `3` is up to three fetches. Unset, `0` or `1` is a single attempt. */
   retries?: number;
-  retryDelay?: RetryDelay;
+  retryDelay?: RetryDelay<M>;
   /** Defaults to `retryOnTransient`; a 4xx other than 408/429 is not retried. */
-  retryOn?: RetryOn;
+  retryOn?: RetryOn<M>;
 };
 
 /**
@@ -121,7 +145,11 @@ export type HttpClientDefaultConfig = Omit<RequestInit, 'body' | 'method'> & {
  *   .unwrapOr({ message: 'hello' });
  * ```
  */
-export function createHttpClient(config: HttpClientDefaultConfig = {}) {
+export function createHttpClient<O extends HttpClientTypes = HttpClientTypes>(
+  config: NoInfer<HttpClientDefaultConfig<MetaOf<O>>> = {},
+) {
+  type M = MetaOf<O>;
+
   const {
     baseUrl,
     retries,
@@ -135,11 +163,11 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
     ...defaultConfig
   } = config;
 
-  const retryDelay = retryDelayOption ?? (() => 1000);
-  const retryOn = retryOnOption ?? retryOnTransient;
+  const retryDelay: RetryDelay<M> = retryDelayOption ?? (() => 1000);
+  const retryOn: RetryOn<M> = retryOnOption ?? retryOnTransient;
 
   type PreparedRequest = {
-    ctx: MutableRequestContext;
+    ctx: MutableRequestContext<M>;
     /** Per-call signal wins over the client-level one; they are not merged. */
     signal: AbortSignal | undefined;
     timeout: number | undefined;
@@ -147,7 +175,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
   };
 
   /** Builds request state before retries; failures return configuration errors without hooks. */
-  function prepare(url: string, init?: Init): Result<PreparedRequest, HttpError> {
+  function prepare(url: string, init?: Init<M>): Result<PreparedRequest, HttpError> {
     const {
       headers,
       body,
@@ -158,6 +186,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
       signal,
       timeout,
       retries: callRetries,
+      meta,
       ...rest
     } = init ?? {};
 
@@ -205,7 +234,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
       return configError({ message: 'Failed to serialize request data', cause: error });
     }
 
-    const ctx: MutableRequestContext = {
+    const ctx: MutableRequestContext<M> = {
       id: requestId ?? nextRequestId(),
       url: targetUrl,
       href: targetUrl.href,
@@ -219,6 +248,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
         headers: targetHeaders,
         body: targetBody,
       },
+      meta: meta ?? {},
     };
 
     return ok({
@@ -239,7 +269,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
   /** `retries` is the maximum attempt count; retry hooks receive the failed attempt's index. */
   async function requestWithRetryInner<T>(
     url: string,
-    init?: Init,
+    init?: Init<M>,
   ): Promise<Result<HttpResponse<T>, HttpError>> {
     const prepared = prepare(url, init);
     if (prepared.isErr()) {
@@ -286,7 +316,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
     return result;
   }
 
-  function callOnAttempt(ctx: MutableRequestContext) {
+  function callOnAttempt(ctx: MutableRequestContext<M>) {
     for (const plugin of plugins) {
       if (plugin.onAttempt) {
         runHook('onAttempt', plugin.name, () => plugin.onAttempt?.(ctx));
@@ -296,7 +326,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
 
   /** Fetches the snapshotted URL and maps non-2xx responses to an `HttpError`. */
   function attempt<T>(
-    ctx: MutableRequestContext,
+    ctx: MutableRequestContext<M>,
     signals: AttemptSignals,
   ): ResultAsync<HttpResponse<T>, HttpError> {
     const headers = toHeaders(ctx.init.headers);
@@ -330,7 +360,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
   }
 
   function shouldRetry<T>(
-    ctx: MutableRequestContext,
+    ctx: MutableRequestContext<M>,
     result: Result<HttpResponse<T>, HttpError>,
   ): boolean {
     const retry = runHook('retryOn', undefined, () => retryOn(ctx, result));
@@ -348,7 +378,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
   }
 
   function delayBeforeRetry<T>(
-    ctx: MutableRequestContext,
+    ctx: MutableRequestContext<M>,
     result: Result<HttpResponse<T>, HttpError>,
   ): number | null {
     const delay = runHook('retryDelay', undefined, () => retryDelay(ctx, result));
@@ -368,7 +398,7 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
   }
 
   function callOnSettled<T>(
-    ctx: MutableRequestContext,
+    ctx: MutableRequestContext<M>,
     result: Result<HttpResponse<T>, HttpError>,
   ) {
     for (const plugin of plugins) {
@@ -415,27 +445,29 @@ export function createHttpClient(config: HttpClientDefaultConfig = {}) {
     } catch {}
   }
 
-  const requestWithRetry = <T>(url: string, init?: Init) =>
+  const requestWithRetry = <T>(url: string, init?: Init<M>) =>
     new ResultAsync(requestWithRetryInner<T>(url, init));
 
   return {
     request: requestWithRetry,
-    get: <T>(url: string, init?: Omit<Init, 'method' | 'data' | 'body'>) =>
+    get: <T>(url: string, init?: Omit<Init<M>, 'method' | 'data' | 'body'>) =>
       requestWithRetry<T>(url, { ...init, method: 'GET' }),
-    head: <T>(url: string, init?: Omit<Init, 'method' | 'data' | 'body'>) =>
+    head: <T>(url: string, init?: Omit<Init<M>, 'method' | 'data' | 'body'>) =>
       requestWithRetry<T>(url, { ...init, method: 'HEAD' }),
-    delete: <T>(url: string, init?: Omit<Init, 'method' | 'data' | 'body'>) =>
+    delete: <T>(url: string, init?: Omit<Init<M>, 'method' | 'data' | 'body'>) =>
       requestWithRetry<T>(url, { ...init, method: 'DELETE' }),
-    post: <T>(url: string, init?: Omit<Init, 'method'>) =>
+    post: <T>(url: string, init?: Omit<Init<M>, 'method'>) =>
       requestWithRetry<T>(url, { ...init, method: 'POST' }),
-    put: <T>(url: string, init?: Omit<Init, 'method'>) =>
+    put: <T>(url: string, init?: Omit<Init<M>, 'method'>) =>
       requestWithRetry<T>(url, { ...init, method: 'PUT' }),
-    patch: <T>(url: string, init?: Omit<Init, 'method'>) =>
+    patch: <T>(url: string, init?: Omit<Init<M>, 'method'>) =>
       requestWithRetry<T>(url, { ...init, method: 'PATCH' }),
   };
 }
 
-export type HttpClient = ReturnType<typeof createHttpClient>;
+export type HttpClient<O extends HttpClientTypes = HttpClientTypes> = ReturnType<
+  typeof createHttpClient<O>
+>;
 
 /** Applies `query` on top of the params already present in the url. */
 function applyQuery(params: URLSearchParams, query: NonNullable<Init['query']>): void {
@@ -543,7 +575,7 @@ function attemptSignals(
 
 /** Classifies failures from the signals, not their caller-controlled abort reasons. */
 function transportError(
-  ctx: MutableRequestContext,
+  ctx: MutableRequestContext<object>,
   signals: AttemptSignals,
   cause: unknown,
   fallback: HttpErrorReason = 'network',
@@ -606,7 +638,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 
 function wrapBodyMethods<T>(
   res: Response,
-  ctx: MutableRequestContext,
+  ctx: MutableRequestContext<object>,
   signals: AttemptSignals,
 ): HttpResponse<T> {
   return new Proxy(res, {

@@ -71,6 +71,11 @@ const { message } = await client
   the client-level one rather than merging with it.
 - `ctx.id` is `crypto.randomUUID()`, overridable per call with `requestId: string` or client-wide with
   `requestId: () => string`.
+- `meta` is per-call data for your hooks: never sent, it reaches plugins, `retryOn` and `retryDelay`
+  as `ctx.meta` (`{}` when the call passed none). Type it for every client by augmenting
+  `declare module 'yet-another-fetch' { interface RequestMeta { upstream?: string } }`, or for one
+  client with `createHttpClient<{ meta: Meta }>(…)`. A plugin that reads no meta fits any client as
+  `HttpClientPlugin<object>`.
 - `data` is JSON-serialized and sets `content-type: application/json` unless you set one. Headers
   merge case-insensitively, so a per-call `authorization` replaces a default `Authorization`.
 - Errors carry `reason` (`status | network | timeout | abort | parse | config`) plus `url`, `method`,
